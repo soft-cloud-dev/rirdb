@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: daily-rir-release
@@ -93,5 +95,32 @@ jobs:
             gh release edit "$TAG" --notes "$NOTES"
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/*               --title "RIR snapshot ${{ steps.date.outputs.day }}"               --notes "$NOTES"
+            gh release create "$TAG" dist/* \
+              --title "RIR snapshot ${{ steps.date.outputs.day }}" \
+              --notes "$NOTES"
           fi
+
+      - name: Assemble GitHub Pages site
+        run: |
+          bash scripts/build-site.sh \
+            dist/delegated-rir-extended.txt.gz \
+            dist/counts.txt \
+            "rir-${{ steps.date.outputs.day }}" \
+            "${{ steps.date.outputs.day }}" \
+            _site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy-pages:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

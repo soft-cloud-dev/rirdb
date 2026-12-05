@@ -237,6 +237,21 @@ Every daily release contains:
 | `changes-counts.txt` | Added and removed record counts by resource type |
 | `SHA256SUMS` | SHA-256 checksums for all published data artifacts |
 
+## Web UI
+
+A zero-dependency static Web UI in [`site/`](site/) loads `delegated-rir-extended.txt.gz` in a Web Worker (`DecompressionStream('gzip')` + compact typed-array interval indexes) for client-side IPv4, IPv6, ASN, country, status, and `opaque-id` lookups.
+
+- **GitHub Pages**: [`daily-release.yml`](.github/workflows/daily-release.yml) and [`pages.yml`](.github/workflows/pages.yml) assemble `_site/` via [`scripts/build-site.sh`](scripts/build-site.sh) with `delegated-rir-extended.txt.gz` on the same origin.
+- **Run locally**:
+
+```sh
+bash scripts/merge-rir.sh dist
+bash scripts/build-site.sh dist/delegated-rir-extended.txt.gz dist/counts.txt local "$(date -u +%Y-%m-%d)" _site
+python3 -m http.server --directory _site 8080
+```
+
+You can also open any local `.txt.gz` or `.txt` snapshot directly from the file picker in the header.
+
 ## Running locally
 
 Build a fresh merged snapshot:

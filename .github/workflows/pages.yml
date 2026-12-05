@@ -1,0 +1,65 @@
+name: Deploy Web UI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'site/**'
+      - 'scripts/build-site.sh'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch latest snapshot assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST_TAG="$(
+            gh release list \
+              --limit 20 \
+              --json tagName,isDraft,publishedAt \
+              --jq '[.[] | select(.isDraft == false and (.tagName | startswith("rir-")))] | sort_by(.publishedAt) | reverse | .[0].tagName // ""'
+          )"
+          if [ -z "$LATEST_TAG" ]; then
+            echo "No published rir-* release found" >&2
+            exit 1
+          fi
+          mkdir -p snapshot
+          gh release download "$LATEST_TAG" \
+            --pattern delegated-rir-extended.txt.gz \
+            --pattern counts.txt \
+            --dir snapshot
+          bash scripts/build-site.sh \
+            snapshot/delegated-rir-extended.txt.gz \
+            snapshot/counts.txt \
+            "$LATEST_TAG" \
+            "${LATEST_TAG#rir-}" \
+            _site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

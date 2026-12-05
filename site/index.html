@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>rirdb — RIR Delegated Statistics Explorer</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-main">
+      <div>
+        <h1>rirdb</h1>
+        <p class="subtitle">Merged APNIC, ARIN, LACNIC, AFRINIC &amp; RIPE NCC delegated statistics</p>
+      </div>
+      <div class="snapshot-meta">
+        <a id="release-link" class="badge-link" href="https://github.com/soft-cloud-dev/rirdb/releases/latest" target="_blank" rel="noopener">
+          <span id="snapshot-label">Loading snapshot…</span>
+        </a>
+        <label class="file-picker-btn" for="local-file">
+          <span>Open local .txt.gz / .txt</span>
+          <input id="local-file" type="file" accept=".gz,.txt,application/gzip,text/plain" class="visually-hidden">
+        </label>
+      </div>
+    </div>
+
+    <dl class="stats-strip" aria-label="Snapshot totals">
+      <div>
+        <dt>Total</dt>
+        <dd id="stat-total">—</dd>
+      </div>
+      <div>
+        <dt>IPv4</dt>
+        <dd id="stat-ipv4">—</dd>
+      </div>
+      <div>
+        <dt>IPv6</dt>
+        <dd id="stat-ipv6">—</dd>
+      </div>
+      <div>
+        <dt>ASN</dt>
+        <dd id="stat-asn">—</dd>
+      </div>
+    </dl>
+
+    <div id="load-panel" class="load-panel">
+      <label id="load-label" for="load-progress">Downloading delegated-rir-extended.txt.gz…</label>
+      <progress id="load-progress" max="100" value="0"></progress>
+    </div>
+    <p id="load-error" class="load-error" role="alert" hidden></p>
+  </header>
+
+  <main>
+    <search>
+      <form id="query-form" action="./" method="GET" class="query-form">
+        <div class="query-row">
+          <div class="field field-grow">
+            <label for="q">IP, CIDR, ASN, Country, or Opaque ID</label>
+            <span id="q-help" class="hint">Matches IPv4/IPv6/ASN ranges, exact CC, or substring.</span>
+            <input
+              type="search"
+              id="q"
+              name="q"
+              placeholder="e.g. 1.1.1.1, 2001:200::/32, AS14618, PL, A91872ED"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="search"
+              aria-describedby="q-help"
+            >
+          </div>
+
+          <div class="field">
+            <label for="rir">Registry</label>
+            <select id="rir" name="rir">
+              <option value="all">All RIRs</option>
+              <option value="apnic">APNIC</option>
+              <option value="arin">ARIN</option>
+              <option value="lacnic">LACNIC</option>
+              <option value="afrinic">AFRINIC</option>
+              <option value="ripencc">RIPE NCC</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="type">Type</label>
+            <select id="type" name="type">
+              <option value="all">All types</option>
+              <option value="ipv4">IPv4</option>
+              <option value="ipv6">IPv6</option>
+              <option value="asn">ASN</option>
+            </select>
+          </div>
+
+          <div class="field field-cc">
+            <label for="cc">Country</label>
+            <input
+              type="text"
+              id="cc"
+              name="cc"
+              list="cc-options"
+              maxlength="2"
+              placeholder="Any"
+              autocorrect="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              enterkeyhint="search"
+            >
+            <datalist id="cc-options"></datalist>
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <fieldset class="status-group">
+            <legend>Status</legend>
+            <span class="check-item"><input type="checkbox" id="status-allocated" name="status" value="allocated" checked><label for="status-allocated">allocated</label></span>
+            <span class="check-item"><input type="checkbox" id="status-assigned" name="status" value="assigned" checked><label for="status-assigned">assigned</label></span>
+            <span class="check-item"><input type="checkbox" id="status-available" name="status" value="available" checked><label for="status-available">available</label></span>
+            <span class="check-item"><input type="checkbox" id="status-reserved" name="status" value="reserved" checked><label for="status-reserved">reserved</label></span>
+          </fieldset>
+
+          <div class="actions">
+            <button id="submit-btn" type="submit" class="btn-primary" disabled>Search</button>
+            <button id="reset-btn" type="button" class="btn-secondary">Reset</button>
+          </div>
+        </div>
+
+        <div class="examples-row" role="group" aria-labelledby="examples-label">
+          <span id="examples-label" class="examples-label">Examples:</span>
+          <button type="button" class="chip" data-example="1.1.1.1">1.1.1.1</button>
+          <button type="button" class="chip" data-example="2001:200::/32">2001:200::/32</button>
+          <button type="button" class="chip" data-example="AS14618">AS14618</button>
+          <button type="button" class="chip" data-example="PL">PL</button>
+          <button type="button" class="chip" data-example="A91872ED">A91872ED</button>
+        </div>
+      </form>
+    </search>
+
+    <section class="results-section">
+      <div class="results-toolbar">
+        <output id="results-status" class="results-status">Waiting for dataset…</output>
+
+        <div class="toolbar-actions">
+          <button id="export-btn" type="button" class="btn-secondary" disabled>Export matching (.txt)</button>
+          <nav class="pagination" aria-label="Results pages">
+            <button id="prev-btn" type="button" class="btn-secondary" disabled>Previous</button>
+            <span id="page-indicator" class="page-indicator">Page 1 / 1</span>
+            <button id="next-btn" type="button" class="btn-secondary" disabled>Next</button>
+          </nav>
+        </div>
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="results-caption" class="table-wrapper">
+        <table id="results-table">
+          <caption id="results-caption" class="visually-hidden">Matching delegated RIR records</caption>
+          <thead>
+            <tr>
+              <th scope="col">Resource</th>
+              <th scope="col">Registry</th>
+              <th scope="col">CC</th>
+              <th scope="col">Type</th>
+              <th scope="col">Start</th>
+              <th scope="col">Value</th>
+              <th scope="col">Date</th>
+              <th scope="col">Status</th>
+              <th scope="col">Opaque ID</th>
+            </tr>
+          </thead>
+          <tbody id="results-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>
+      Client-side lookup over
+      <a href="delegated-rir-extended.txt.gz">delegated-rir-extended.txt.gz</a>.
+      Treat registry country codes as allocation metadata, not IP geolocation.
+    </p>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

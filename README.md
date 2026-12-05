@@ -62,31 +62,23 @@ previous=none
 
 ### 3. Download all five RIR datasets
 
-[`scripts/merge-rir.sh`](scripts/merge-rir.sh) downloads the current extended delegated statistics from:
+For each registry, the build tries its primary URL first, followed by copies hosted by other RIRs in the order shown. The full mirror URLs are in [`scripts/merge-rir.sh`](scripts/merge-rir.sh).
 
-| Registry | Source |
-| --- | --- |
-| APNIC | `https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-extended-latest` |
-| ARIN | `https://ftp.arin.net/pub/stats/arin/delegated-arin-extended-latest` |
-| LACNIC | `https://ftp.lacnic.net/pub/stats/lacnic/delegated-lacnic-extended-latest` |
-| AFRINIC | `https://ftp.afrinic.net/pub/stats/afrinic/delegated-afrinic-extended-latest` |
-| RIPE NCC | `https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest` |
+| Registry | Primary URL | Mirrors in order |
+| --- | --- | --- |
+| APNIC | `https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-extended-latest` | RIPE NCC, LACNIC |
+| ARIN | `https://ftp.arin.net/pub/stats/arin/delegated-arin-extended-latest` | RIPE NCC, APNIC, LACNIC |
+| LACNIC | `https://ftp.lacnic.net/pub/stats/lacnic/delegated-lacnic-extended-latest` | RIPE NCC, APNIC |
+| AFRINIC | `https://ftp.afrinic.net/pub/stats/afrinic/delegated-afrinic-extended-latest` | RIPE NCC, APNIC, LACNIC |
+| RIPE NCC | `https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest` | LACNIC |
 
-Downloads use retries, connection timeouts, and a maximum transfer time.
+At each URL, curl first uses its default address selection. If the download or validation fails, the build tries the same URL over IPv4 (`curl -4`). If that also fails, it moves to the next mirror. The first file that passes validation supplies that registry's data.
+
+In each connection mode, curl allows 15 seconds to connect and 300 seconds per transfer attempt. It retries transient transfer errors up to twice, with a two-second delay between attempts.
 
 ### 4. Validate each RIR input
 
-Each downloaded file is checked before it can enter the merged dataset.
-
-The validation requires records whose registry field matches the expected RIR and whose resource type is one of:
-
-```text
-ipv4
-ipv6
-asn
-```
-
-The build fails if a source does not contain a minimum expected number of valid delegated records. This prevents an empty response, error page, or obviously incomplete upstream file from being published as a valid snapshot.
+Each file must contain at least 100 records with seven or more pipe-delimited fields, the expected registry in field 1, and `ipv4`, `ipv6`, or `asn` in field 3. The same check applies to primary downloads and mirror copies. The merge starts only after all five registries pass.
 
 ### 5. Merge the delegated records
 
@@ -292,14 +284,8 @@ In particular, the country-code field is part of the delegated registry data and
 
 ## Failure behavior
 
-The workflow is intentionally fail-closed for source acquisition and validation.
+To investigate a download, open **Build merged data** in the GitHub Actions run. Each attempt logs the registry, connection mode (`default` or `ipv4`), and URL. `Download failed` includes the curl exit code. `Validation failed` means the file downloaded but failed the record check. `Downloaded and validated` identifies the copy the build used.
 
-A daily release is not published if:
+For example, on December 5, 2026 (UTC), the runner timed out connecting to `ftp.afrinic.net` in both modes (curl exit 28). It then validated the AFRINIC file from `ftp.ripe.net` and published the daily snapshot. [Workflow run](https://github.com/soft-cloud-dev/rirdb/actions/runs/47580201386) · [Published release](https://github.com/soft-cloud-dev/rirdb/releases/tag/rir-2026-12-05)
 
-- a required RIR source cannot be downloaded;
-- a download is empty or obviously incomplete;
-- a source fails the delegated-record validation;
-- merge or diff generation fails;
-- GitHub Release publication fails.
-
-The previously published release remains available if a later run fails.
+If every source for a registry fails, the script reports `Invalid or unreachable dataset: <rir>` and stops before the merge. A merge or diff failure also stops the workflow before publication. The previous release remains available.

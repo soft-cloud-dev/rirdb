@@ -7,6 +7,7 @@ on:
     paths:
       - 'site/**'
       - 'scripts/build-site.sh'
+      - 'scripts/fetch-asn-names.sh'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -48,6 +49,9 @@ jobs:
             --pattern delegated-rir-extended.txt.gz \
             --pattern counts.txt \
             --dir snapshot
+          if ! gh release download "$LATEST_TAG" --pattern asn-names.txt.gz --dir snapshot 2>/dev/null; then
+            bash scripts/fetch-asn-names.sh snapshot
+          fi
           bash scripts/build-site.sh \
             snapshot/delegated-rir-extended.txt.gz \
             snapshot/counts.txt \

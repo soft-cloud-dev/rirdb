@@ -26,9 +26,13 @@ const STATUS_MAP = {
 };
 
 const decoder = new TextDecoder('ascii');
+const utf8Decoder = new TextDecoder('utf-8');
 const encoder = new TextEncoder();
 
 let state = null;
+let asnNames = new Map();
+let lastDelegatedRaw = null;
+let lastSourceLabel = '';
 
 self.addEventListener('message', async (event) => {
   const msg = event.data;
@@ -54,17 +58,19 @@ function postProgress(phase, loaded, total) {
   self.postMessage({ type: 'progress', phase, loaded, total });
 }
 
-async function readStreamToBuffer(stream, isGzip, totalBytes, phase) {
+async function readStreamToBuffer(stream, isGzip, totalBytes, phase, reportProgress = true) {
   let bytesRead = 0;
   let lastReport = 0;
 
   const progressStream = new TransformStream({
     transform(chunk, controller) {
       bytesRead += chunk.byteLength;
-      const now = performance.now();
-      if (now - lastReport >= 60) {
-        lastReport = now;
-        postProgress(phase, bytesRead, totalBytes);
+      if (reportProgress) {
+        const now = performance.now();
+        if (now - lastReport >= 60) {
+          lastReport = now;
+          postProgress(phase, bytesRead, totalBytes);
+        }
       }
       controller.enqueue(chunk);
     },
@@ -78,7 +84,7 @@ async function readStreamToBuffer(stream, isGzip, totalBytes, phase) {
     inputStream = inputStream.pipeThrough(new DecompressionStream('gzip'));
   }
 
-  postProgress(phase, 0, totalBytes);
+  if (reportProgress) postProgress(phase, 0, totalBytes);
 
   const reader = inputStream.getReader();
   let capacity = isGzip ? 52 * 1024 * 1024 : Math.max(totalBytes || 1024 * 1024, 1024 * 1024);
@@ -100,28 +106,84 @@ async function readStreamToBuffer(stream, isGzip, totalBytes, phase) {
     length += value.byteLength;
   }
 
-  postProgress(phase, bytesRead, totalBytes || bytesRead);
+  if (reportProgress) postProgress(phase, bytesRead, totalBytes || bytesRead);
   return buffer.subarray(0, length);
 }
 
-async function loadFromUrl(url) {
+function parseAsnNames(rawBytes) {
+  const next = new Map();
+  const text = utf8Decoder.decode(rawBytes);
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line[0] === '#') continue;
+    const parts = line.split('|');
+    if (parts.length < 3) continue;
+    const asn = Number(parts[0]);
+    const name = parts[2];
+    if (!Number.isSafeInteger(asn) || asn < 0 || !name) continue;
+    const handle = parts[1] || '';
+    const searchLower = handle ? `${handle.toLowerCase()} ${name.toLowerCase()}` : name.toLowerCase();
+    next.set(asn, { handle, name, searchLower });
+  }
+  asnNames = next;
+}
+
+async function loadAsnNamesFromUrl(url) {
   const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${url} (HTTP ${response.status})`);
-  }
-  if (!response.body) {
-    throw new Error('Streaming response body is unavailable in this browser.');
-  }
+  if (!response.ok || !response.body) return;
   const contentLength = Number(response.headers.get('content-length')) || 0;
   const isGzip = url.toLowerCase().endsWith('.gz');
-  const rawBytes = await readStreamToBuffer(response.body, isGzip, contentLength, 'downloading');
-  buildAndPublishIndex(rawBytes, url);
+  const rawBytes = await readStreamToBuffer(response.body, isGzip, contentLength, 'asn-names', false);
+  parseAsnNames(rawBytes);
+}
+
+async function loadFromUrl(url) {
+  const asnUrl = url.includes('/') ? `${url.slice(0, url.lastIndexOf('/') + 1)}asn-names.txt.gz` : './asn-names.txt.gz';
+  const [asnResult, delegatedResult] = await Promise.allSettled([
+    loadAsnNamesFromUrl(asnUrl),
+    (async () => {
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new Error(`Failed to fetch ${url} (HTTP ${response.status})`);
+      }
+      if (!response.body) {
+        throw new Error('Streaming response body is unavailable in this browser.');
+      }
+      const contentLength = Number(response.headers.get('content-length')) || 0;
+      const isGzip = url.toLowerCase().endsWith('.gz');
+      return readStreamToBuffer(response.body, isGzip, contentLength, 'downloading', true);
+    })(),
+  ]);
+
+  if (asnResult.status === 'rejected') {
+    asnNames = new Map();
+  }
+  if (delegatedResult.status === 'rejected') {
+    throw delegatedResult.reason;
+  }
+
+  lastDelegatedRaw = delegatedResult.value;
+  lastSourceLabel = url;
+  buildAndPublishIndex(lastDelegatedRaw, url);
 }
 
 async function loadFromFile(file) {
   const headerSlice = new Uint8Array(await file.slice(0, 2).arrayBuffer());
   const isGzip = headerSlice.length >= 2 && headerSlice[0] === 0x1f && headerSlice[1] === 0x8b;
-  const rawBytes = await readStreamToBuffer(file.stream(), isGzip, file.size, 'reading');
+  const rawBytes = await readStreamToBuffer(file.stream(), isGzip, file.size, 'reading', true);
+
+  const preview = utf8Decoder.decode(rawBytes.subarray(0, Math.min(256, rawBytes.byteLength)));
+  if (preview.startsWith('# asn|handle|name|cc') || file.name.toLowerCase().startsWith('asn-names')) {
+    parseAsnNames(rawBytes);
+    if (lastDelegatedRaw) {
+      buildAndPublishIndex(lastDelegatedRaw, lastSourceLabel);
+    }
+    return;
+  }
+
+  lastDelegatedRaw = rawBytes;
+  lastSourceLabel = file.name;
   buildAndPublishIndex(rawBytes, file.name);
 }
 
@@ -234,15 +296,28 @@ function parseIpv6RangeStr(str) {
   };
 }
 
+function parseOctets(aStr, bStr, cStr, dStr) {
+  const a = Number(aStr);
+  const b = Number(bStr);
+  const c = Number(cStr);
+  const d = Number(dStr);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return null;
+  return (((a * 256 + b) * 256 + c) * 256 + d) >>> 0;
+}
+
 function parseIpv4Query(str) {
+  const mCount = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\s*\(\+(\d+)\)$/.exec(str);
+  if (mCount) {
+    const ip = parseOctets(mCount[1], mCount[2], mCount[3], mCount[4]);
+    const count = Number(mCount[5]);
+    if (ip === null || !Number.isSafeInteger(count) || count < 1) return null;
+    return { start: ip, end: Math.min(0xffffffff, ip + count - 1) >>> 0 };
+  }
+
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(str);
   if (!m) return null;
-  const a = Number(m[1]);
-  const b = Number(m[2]);
-  const c = Number(m[3]);
-  const d = Number(m[4]);
-  if (a > 255 || b > 255 || c > 255 || d > 255) return null;
-  const ip = (((a * 256 + b) * 256 + c) * 256 + d) >>> 0;
+  const ip = parseOctets(m[1], m[2], m[3], m[4]);
+  if (ip === null) return null;
   if (m[5] === undefined) {
     return { start: ip, end: ip };
   }
@@ -409,6 +484,12 @@ function buildAndPublishIndex(rawBytes, sourceLabel) {
   let lineEnd = new Uint32Array(cap);
   let rowMeta = new Uint8Array(cap);
   let rowCc = new Uint16Array(cap);
+  let rowOpaqueIdx = new Uint32Array(cap);
+
+  const opaqueKeyToIdx = new Map();
+  let nextOpaqueIdx = 1;
+  const opaqueTally = new Map();
+  const asnEntries = [];
 
   let v4Cap = Math.ceil(cap * 0.4);
   let v4Start = new Uint32Array(v4Cap);
@@ -490,6 +571,7 @@ function buildAndPublishIndex(rawBytes, sourceLabel) {
             lineEnd = growU32(lineEnd, cap);
             rowMeta = growU8(rowMeta, cap);
             rowCc = growU16(rowCc, cap);
+            rowOpaqueIdx = growU32(rowOpaqueIdx, cap);
           }
 
           const rowIdx = numRows++;
@@ -497,6 +579,21 @@ function buildAndPublishIndex(rawBytes, sourceLabel) {
           lineEnd[rowIdx] = end;
           rowMeta[rowIdx] = rirId | (typeId << 3) | (statusId << 5);
           rowCc[rowIdx] = ccCode;
+
+          let opaqueIdx = 0;
+          if (p7 !== -1 && p7 + 1 < end) {
+            const p8 = rawBytes.indexOf(124, p7 + 1);
+            const opaqueEnd = p8 !== -1 && p8 < end ? p8 : end;
+            if (opaqueEnd > p7 + 1) {
+              const opaqueKey = `${rirId}:${decoder.decode(rawBytes.subarray(p7 + 1, opaqueEnd))}`;
+              opaqueIdx = opaqueKeyToIdx.get(opaqueKey) || 0;
+              if (opaqueIdx === 0) {
+                opaqueIdx = nextOpaqueIdx++;
+                opaqueKeyToIdx.set(opaqueKey, opaqueIdx);
+              }
+              rowOpaqueIdx[rowIdx] = opaqueIdx;
+            }
+          }
 
           if (typeId === 0) {
             counts.ipv4++;
@@ -547,10 +644,41 @@ function buildAndPublishIndex(rawBytes, sourceLabel) {
                 asnEnd = growU32(asnEnd, asnCap);
                 asnRow = growU32(asnRow, asnCap);
               }
+              const aEnd = Math.min(0xffffffff, aStart + aVal - 1) >>> 0;
               asnStart[asnCount] = aStart >>> 0;
-              asnEnd[asnCount] = Math.min(0xffffffff, aStart + aVal - 1) >>> 0;
+              asnEnd[asnCount] = aEnd;
               asnRow[asnCount] = rowIdx;
               asnCount++;
+              asnEntries.push({ rowIdx, start: aStart >>> 0, end: aEnd, opaqueIdx });
+
+              if (opaqueIdx !== 0 && asnNames.size > 0) {
+                const limit = Math.min(aEnd, (aStart >>> 0) + 63);
+                let nameMap = opaqueTally.get(opaqueIdx);
+                for (let a = aStart >>> 0; a <= limit; a++) {
+                  const info = asnNames.get(a);
+                  if (!info) continue;
+                  if (!nameMap) {
+                    nameMap = new Map();
+                    opaqueTally.set(opaqueIdx, nameMap);
+                  }
+                  const keyLabel = info.handle || info.name;
+                  const rec = nameMap.get(keyLabel);
+                  if (rec) {
+                    rec.count++;
+                    if (a < rec.viaAsn) {
+                      rec.viaAsn = a;
+                      rec.name = info.name;
+                    }
+                  } else {
+                    nameMap.set(keyLabel, {
+                      name: info.name,
+                      handle: info.handle,
+                      viaAsn: a,
+                      count: 1,
+                    });
+                  }
+                }
+              }
             }
           }
         }
@@ -558,6 +686,21 @@ function buildAndPublishIndex(rawBytes, sourceLabel) {
     }
 
     pos = nl + 1;
+  }
+
+  const opaqueOrgByIdx = new Array(nextOpaqueIdx);
+  for (const [opaqueIdx, nameMap] of opaqueTally.entries()) {
+    let best = null;
+    for (const rec of nameMap.values()) {
+      if (
+        !best ||
+        rec.count > best.count ||
+        (rec.count === best.count && rec.viaAsn < best.viaAsn)
+      ) {
+        best = rec;
+      }
+    }
+    if (best) opaqueOrgByIdx[opaqueIdx] = best;
   }
 
   const v4Index = buildRangeIndex32(v4Start, v4End, v4Row, v4Count);
@@ -570,6 +713,9 @@ function buildAndPublishIndex(rawBytes, sourceLabel) {
     lineEnd: lineEnd.subarray(0, numRows),
     rowMeta: rowMeta.subarray(0, numRows),
     rowCc: rowCc.subarray(0, numRows),
+    rowOpaqueIdx: rowOpaqueIdx.subarray(0, numRows),
+    opaqueOrgByIdx,
+    asnEntries,
     numRows,
     v4Index,
     v6Index,
@@ -583,6 +729,7 @@ function buildAndPublishIndex(rawBytes, sourceLabel) {
     sourceLabel,
     total: numRows,
     counts,
+    asnNamesCount: asnNames.size,
     countries: Array.from(ccSet).sort(),
   });
 }
@@ -652,6 +799,26 @@ function rowMatchesFacets(rowIdx, pred) {
   return true;
 }
 
+function rowDateEquals(bytes, start, end, needle8) {
+  let pipes = 0;
+  let dateStart = -1;
+  for (let i = start; i < end; i++) {
+    if (bytes[i] === 124) {
+      pipes++;
+      if (pipes === 5) {
+        dateStart = i + 1;
+      } else if (pipes === 6) {
+        if (i - dateStart !== 8) return false;
+        for (let j = 0; j < 8; j++) {
+          if (bytes[dateStart + j] !== needle8[j]) return false;
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function lineContainsAsciiCI(bytes, start, end, lowerNeedleBytes) {
   const nLen = lowerNeedleBytes.length;
   if (nLen === 0) return true;
@@ -712,7 +879,22 @@ function collectMatchingRows(filters) {
     }
   }
 
-  // 3. ASN (AS14618 or plain integer)
+  // 3. ASN (AS14618, plain integer, or AS<start>–AS<end> range)
+  const asnRangeMatch = /^(?:as)?(\d+)\s*[–-]\s*(?:as)?(\d+)$/i.exec(q);
+  if (asnRangeMatch) {
+    const rStart = Number(asnRangeMatch[1]);
+    const rEnd = Number(asnRangeMatch[2]);
+    if (Number.isSafeInteger(rStart) && Number.isSafeInteger(rEnd) && rStart <= rEnd && rEnd <= 0xffffffff) {
+      const hits = state.asnIndex.query(rStart >>> 0, rEnd >>> 0);
+      hits.sort((a, b) => a - b);
+      const matches = [];
+      for (let i = 0; i < hits.length; i++) {
+        if (rowMatchesFacets(hits[i], pred)) matches.push(hits[i]);
+      }
+      return { mode: 'asn', matches };
+    }
+  }
+
   const asnExplicit = /^as(\d+)$/i.exec(q);
   const asnPlain = /^\d+$/.exec(q);
   if (asnExplicit || (asnPlain && (filters.resourceType === 'asn' || q.length !== 8))) {
@@ -741,12 +923,64 @@ function collectMatchingRows(filters) {
     return { mode: 'cc', matches };
   }
 
-  // 5. Fallback: substring scan across raw ASCII lines (opaque-id, date, etc.)
-  const lowerNeedleBytes = encoder.encode(q.toLowerCase());
+  // 4b. Formatted YYYY-MM-DD date match on field 6
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(q);
+  if (dateMatch) {
+    const dateNeedle = encoder.encode(`${dateMatch[1]}${dateMatch[2]}${dateMatch[3]}`);
+    const matches = [];
+    const { rawBytes, lineStart, lineEnd } = state;
+    for (let i = 0; i < numRows; i++) {
+      if (rowMatchesFacets(i, pred) && rowDateEquals(rawBytes, lineStart[i], lineEnd[i], dateNeedle)) {
+        matches.push(i);
+      }
+    }
+    return { mode: 'date', matches };
+  }
+
+  // 5. Text / AS Name / Handle search across raw ASCII lines and ASN names
+  const qLower = q.toLowerCase();
+  const lowerNeedleBytes = encoder.encode(qLower);
+
+  let matchedAsnRows = null;
+  let matchedOpaqueIdx = null;
+  if (asnNames.size > 0) {
+    const matchedAsns = new Set();
+    for (const [asn, info] of asnNames.entries()) {
+      if (info.searchLower.includes(qLower)) {
+        matchedAsns.add(asn);
+      }
+    }
+    if (matchedAsns.size > 0) {
+      matchedAsnRows = new Set();
+      matchedOpaqueIdx = new Set();
+      for (const entry of state.asnEntries) {
+        const limit = Math.min(entry.end, entry.start + 63);
+        let hit = false;
+        for (let a = entry.start; a <= limit; a++) {
+          if (matchedAsns.has(a)) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) {
+          matchedAsnRows.add(entry.rowIdx);
+          if (entry.opaqueIdx !== 0) {
+            matchedOpaqueIdx.add(entry.opaqueIdx);
+          }
+        }
+      }
+    }
+  }
+
   const matches = [];
-  const { rawBytes, lineStart, lineEnd } = state;
+  const { rawBytes, lineStart, lineEnd, rowOpaqueIdx } = state;
   for (let i = 0; i < numRows; i++) {
-    if (rowMatchesFacets(i, pred) && lineContainsAsciiCI(rawBytes, lineStart[i], lineEnd[i], lowerNeedleBytes)) {
+    if (!rowMatchesFacets(i, pred)) continue;
+    if (
+      (matchedAsnRows && matchedAsnRows.has(i)) ||
+      (matchedOpaqueIdx && rowOpaqueIdx[i] !== 0 && matchedOpaqueIdx.has(rowOpaqueIdx[i])) ||
+      lineContainsAsciiCI(rawBytes, lineStart[i], lineEnd[i], lowerNeedleBytes)
+    ) {
       matches.push(i);
     }
   }
@@ -772,9 +1006,12 @@ function collectMatchingRows(filters) {
 function formatResource(type, start, value) {
   if (type === 'ipv4') {
     const count = Number(value);
-    if (count > 0 && (count & (count - 1)) === 0) {
-      const prefix = 32 - Math.log2(count);
-      return `${start}/${prefix}`;
+    if (count > 0 && count <= 0x80000000 && (count & (count - 1)) === 0) {
+      const parsed = parseIpv4Query(start);
+      if (parsed && ((parsed.start & (count - 1)) >>> 0) === 0) {
+        const prefix = 32 - Math.log2(count);
+        return `${start}/${prefix}`;
+      }
     }
     return `${start} (+${value})`;
   }
@@ -789,6 +1026,35 @@ function formatResource(type, start, value) {
   return `AS${start}`;
 }
 
+function lookupRowOrg(rowIdx, type, start, value) {
+  if (type === 'asn') {
+    const aStart = Number(start);
+    const aVal = Number(value) || 1;
+    const limit = aStart + Math.min(aVal, 64) - 1;
+    for (let a = aStart; a <= limit; a++) {
+      const info = asnNames.get(a);
+      if (info) {
+        return {
+          orgName: info.handle || info.name,
+          orgMeta: info.handle ? info.name : '',
+        };
+      }
+    }
+    return { orgName: '', orgMeta: '' };
+  }
+  const opaqueIdx = state.rowOpaqueIdx[rowIdx];
+  if (opaqueIdx !== 0) {
+    const org = state.opaqueOrgByIdx[opaqueIdx];
+    if (org) {
+      return {
+        orgName: org.handle || org.name,
+        orgMeta: org.handle ? `${org.name} (via AS${org.viaAsn})` : `via AS${org.viaAsn}`,
+      };
+    }
+  }
+  return { orgName: '', orgMeta: '' };
+}
+
 function decodeRow(rowIdx) {
   const line = decoder.decode(state.rawBytes.subarray(state.lineStart[rowIdx], state.lineEnd[rowIdx]));
   const parts = line.split('|');
@@ -800,8 +1066,11 @@ function decodeRow(rowIdx) {
   const date = parts[5] || '';
   const status = parts[6] || '';
   const opaqueId = parts[7] || '';
+  const { orgName, orgMeta } = lookupRowOrg(rowIdx, type, start, value);
   return {
     resource: formatResource(type, start, value),
+    orgName,
+    orgMeta,
     registry,
     cc,
     type,

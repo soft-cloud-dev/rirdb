@@ -56,13 +56,13 @@
       <form id="query-form" action="./" method="GET" class="query-form">
         <div class="query-row">
           <div class="field field-grow">
-            <label for="q">IP, CIDR, ASN, Country, or Opaque ID</label>
-            <span id="q-help" class="hint">Matches IPv4/IPv6/ASN ranges, exact CC, or substring.</span>
+            <label for="q">IP, CIDR, ASN, AS Name, Country, or Opaque ID</label>
+            <span id="q-help" class="hint">Matches IPv4/IPv6/ASN ranges, AS/org name, exact CC, or substring.</span>
             <input
               type="search"
               id="q"
               name="q"
-              placeholder="e.g. 1.1.1.1, 2001:200::/32, AS14618, PL, A91872ED"
+              placeholder="e.g. Cloudflare, 1.1.1.1, 2001:200::/32, AS13335, PL"
               autocorrect="off"
               autocapitalize="none"
               spellcheck="false"
@@ -128,10 +128,11 @@
 
         <div class="examples-row" role="group" aria-labelledby="examples-label">
           <span id="examples-label" class="examples-label">Examples:</span>
+          <button type="button" class="chip" data-example="Cloudflare">Cloudflare</button>
           <button type="button" class="chip" data-example="1.1.1.1">1.1.1.1</button>
           <button type="button" class="chip" data-example="2001:200::/32">2001:200::/32</button>
-          <button type="button" class="chip" data-example="AS14618">AS14618</button>
-          <button type="button" class="chip" data-example="PL">PL</button>
+          <button type="button" class="chip" data-example="AS13335">AS13335</button>
+          <button type="button" class="chip" data-example="PL"><span aria-hidden="true">🇵🇱</span> PL</button>
           <button type="button" class="chip" data-example="A91872ED">A91872ED</button>
         </div>
       </form>
@@ -157,6 +158,7 @@
           <thead>
             <tr>
               <th scope="col">Resource</th>
+              <th scope="col">AS / Org</th>
               <th scope="col">Registry</th>
               <th scope="col">CC</th>
               <th scope="col">Type</th>

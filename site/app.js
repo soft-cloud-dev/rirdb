@@ -47,6 +47,53 @@ function formatDate(yyyymmdd) {
   return `${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6, 8)}`;
 }
 
+const regionNames = typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+  ? new Intl.DisplayNames(['en'], { type: 'region' })
+  : null;
+
+function getCountryInfo(cc) {
+  if (!cc || !/^[A-Z]{2}$/.test(cc)) {
+    return { code: cc || '—', flag: '', name: '' };
+  }
+  let name = '';
+  if (regionNames) {
+    try {
+      const resolved = regionNames.of(cc);
+      if (resolved && resolved !== cc && resolved !== 'Unknown Region') {
+        name = resolved;
+      }
+    } catch {
+      name = '';
+    }
+  }
+  const hasFlag = cc !== 'AP' && cc !== 'ZZ' && (!regionNames || Boolean(name));
+  const flag = hasFlag
+    ? String.fromCodePoint(0x1f1e6 + cc.charCodeAt(0) - 65, 0x1f1e6 + cc.charCodeAt(1) - 65)
+    : '';
+  return { code: cc, flag, name };
+}
+
+function createCcBadge(cc) {
+  const { code, flag, name } = getCountryInfo(cc);
+  if (!flag) {
+    return document.createTextNode(code);
+  }
+  const wrapper = document.createElement('span');
+  wrapper.className = 'cc-badge';
+  if (name) wrapper.title = name;
+
+  const flagEl = document.createElement('span');
+  flagEl.className = 'cc-flag';
+  flagEl.setAttribute('aria-hidden', 'true');
+  flagEl.textContent = flag;
+
+  const codeEl = document.createElement('span');
+  codeEl.textContent = code;
+
+  wrapper.append(flagEl, codeEl);
+  return wrapper;
+}
+
 function readFormState() {
   const statuses = els.statusBoxes.filter((cb) => cb.checked).map((cb) => cb.value);
   return {
@@ -58,26 +105,88 @@ function readFormState() {
   };
 }
 
-function syncUrlFromForm() {
-  const s = readFormState();
+function syncUrlFromForm(page = 1, { replace = false } = {}) {
+  const nextUrl = buildSearchHref(readFormState(), page);
+  const currentUrl = `${window.location.pathname}${window.location.search}`;
+  if (nextUrl === currentUrl) return;
+  if (replace) {
+    window.history.replaceState(null, '', nextUrl);
+  } else {
+    window.history.pushState(null, '', nextUrl);
+  }
+}
+
+function buildSearchHref(stateObj, page = 1) {
   const params = new URLSearchParams();
-  if (s.q) params.set('q', s.q);
-  if (s.rir !== 'all') params.set('rir', s.rir);
-  if (s.resourceType !== 'all') params.set('type', s.resourceType);
-  if (s.cc) params.set('cc', s.cc);
-  if (s.statuses.length > 0 && s.statuses.length < els.statusBoxes.length) {
-    params.set('status', s.statuses.join(','));
+  if (stateObj.q) params.set('q', stateObj.q);
+  if (stateObj.rir && stateObj.rir !== 'all') params.set('rir', stateObj.rir);
+  if (stateObj.resourceType && stateObj.resourceType !== 'all') params.set('type', stateObj.resourceType);
+  if (stateObj.cc) params.set('cc', stateObj.cc);
+  const allStatusesCount = els.statusBoxes.length;
+  if (stateObj.statuses.length > 0 && stateObj.statuses.length < allStatusesCount) {
+    params.set('status', stateObj.statuses.join(','));
+  }
+  if (page > 1) {
+    params.set('page', String(page));
   }
   const qs = params.toString();
-  const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
-  window.history.replaceState(null, '', nextUrl);
+  return qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+}
+
+function readPageFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const p = Number(params.get('page'));
+  return Number.isSafeInteger(p) && p > 0 ? p : 1;
+}
+
+function pivotState(q) {
+  return {
+    q,
+    rir: 'all',
+    resourceType: 'all',
+    cc: '',
+    statuses: els.statusBoxes.map((cb) => cb.value),
+  };
+}
+
+function isQuerySpecificToOtherType(q, nextType) {
+  if (!q || nextType === 'all') return false;
+  const isV4 = /^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2}|\s*\(\+\d+\))?$/.test(q);
+  const isV6 = q.includes(':');
+  const isAsn = /^(?:as)?\d+(?:\s*[–-]\s*(?:as)?\d+)?$/i.test(q);
+  if (nextType === 'ipv4') return isV6 || isAsn;
+  if (nextType === 'ipv6') return isV4 || isAsn;
+  if (nextType === 'asn') return isV4 || isV6;
+  return false;
+}
+
+function refineState(patch) {
+  const current = readFormState();
+  const next = { ...current, ...patch };
+  if (patch.resourceType && isQuerySpecificToOtherType(next.q, patch.resourceType)) {
+    next.q = '';
+  }
+  return next;
+}
+
+function createCellLink(content, href, title = '') {
+  const a = document.createElement('a');
+  a.className = 'cell-link';
+  a.href = href;
+  if (title) a.title = title;
+  if (typeof content === 'string') {
+    a.textContent = content;
+  } else {
+    a.appendChild(content);
+  }
+  return a;
 }
 
 function applyUrlToForm() {
   const params = new URLSearchParams(window.location.search);
   els.q.value = params.get('q') || '';
-  if (params.has('rir')) els.rir.value = params.get('rir');
-  if (params.has('type')) els.type.value = params.get('type');
+  els.rir.value = params.has('rir') ? params.get('rir') : 'all';
+  els.type.value = params.has('type') ? params.get('type') : 'all';
   els.cc.value = (params.get('cc') || '').toUpperCase();
   if (params.has('status')) {
     const wanted = new Set(params.get('status').split(',').filter(Boolean));
@@ -89,10 +198,12 @@ function applyUrlToForm() {
   }
 }
 
-function runQuery(page = 1) {
+function runQuery(page = 1, { syncHistory = true, replaceHistory = false } = {}) {
   if (!datasetReady) return;
   currentPage = page;
-  syncUrlFromForm();
+  if (syncHistory) {
+    syncUrlFromForm(currentPage, { replace: replaceHistory });
+  }
   const s = readFormState();
   latestQueryId = nextRequestId++;
   worker.postMessage({
@@ -110,7 +221,7 @@ function renderRows(rows) {
     const tr = document.createElement('tr');
     tr.className = 'empty-row';
     const td = document.createElement('td');
-    td.colSpan = 9;
+    td.colSpan = 10;
     td.textContent = 'No delegated records matched your query.';
     tr.appendChild(td);
     fragment.appendChild(tr);
@@ -120,24 +231,74 @@ function renderRows(rows) {
 
       const th = document.createElement('th');
       th.scope = 'row';
-      th.textContent = row.resource;
+      th.appendChild(createCellLink(row.resource, buildSearchHref(pivotState(row.resource))));
       tr.appendChild(th);
 
+      const formattedDate = formatDate(row.date);
+      const hasValidDate = /^\d{8}$/.test(row.date);
+
       const cells = [
-        { text: row.registry, cls: '' },
-        { text: row.cc || '—', cls: 'mono' },
-        { text: row.type, cls: 'mono' },
+        {
+          node: row.orgName
+            ? createCellLink(row.orgName, buildSearchHref(pivotState(row.orgName)), row.orgMeta)
+            : null,
+          text: '—',
+          cls: 'mono org-cell',
+        },
+        {
+          node: row.registry
+            ? createCellLink(row.registry, buildSearchHref(refineState({ rir: row.registry })))
+            : null,
+          text: '—',
+          cls: '',
+        },
+        {
+          node: row.cc
+            ? createCellLink(createCcBadge(row.cc), buildSearchHref(refineState({ cc: row.cc })), getCountryInfo(row.cc).name)
+            : null,
+          text: '—',
+          cls: 'mono',
+        },
+        {
+          node: row.type
+            ? createCellLink(row.type, buildSearchHref(refineState({ resourceType: row.type })))
+            : null,
+          text: '—',
+          cls: 'mono',
+        },
         { text: row.start, cls: 'mono' },
         { text: row.value, cls: 'mono' },
-        { text: formatDate(row.date), cls: 'mono' },
-        { text: row.status, cls: '' },
-        { text: row.opaqueId || '—', cls: 'mono opaque-cell' },
+        {
+          node: hasValidDate
+            ? createCellLink(formattedDate, buildSearchHref(refineState({ q: formattedDate })))
+            : null,
+          text: formattedDate,
+          cls: 'mono',
+        },
+        {
+          node: row.status
+            ? createCellLink(row.status, buildSearchHref(refineState({ statuses: [row.status] })))
+            : null,
+          text: '—',
+          cls: '',
+        },
+        {
+          node: row.opaqueId
+            ? createCellLink(row.opaqueId, buildSearchHref(pivotState(row.opaqueId)))
+            : null,
+          text: '—',
+          cls: 'mono opaque-cell',
+        },
       ];
 
       for (const cell of cells) {
         const td = document.createElement('td');
         if (cell.cls) td.className = cell.cls;
-        td.textContent = cell.text;
+        if (cell.node) {
+          td.appendChild(cell.node);
+        } else {
+          td.textContent = cell.text;
+        }
         tr.appendChild(td);
       }
 
@@ -194,11 +355,17 @@ worker.addEventListener('message', (event) => {
     for (const code of msg.countries) {
       const opt = document.createElement('option');
       opt.value = code;
+      const { flag, name } = getCountryInfo(code);
+      if (flag && name) {
+        opt.textContent = `${flag} ${name}`;
+      } else if (name) {
+        opt.textContent = name;
+      }
       ccFrag.appendChild(opt);
     }
     els.ccOptions.replaceChildren(ccFrag);
 
-    runQuery(1);
+    runQuery(readPageFromUrl(), { replaceHistory: true });
   } else if (msg.type === 'query-result') {
     if (msg.requestId !== latestQueryId) return;
     currentPage = msg.page;
@@ -226,6 +393,25 @@ worker.addEventListener('message', (event) => {
   } else if (msg.type === 'error') {
     setLoadingError(msg.message);
   }
+});
+
+els.resultsBody.addEventListener('click', (e) => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const link = e.target.closest('a.cell-link');
+  if (!link) return;
+  e.preventDefault();
+  const url = new URL(link.href, window.location.href);
+  const nextUrl = url.search ? `${window.location.pathname}${url.search}` : window.location.pathname;
+  if (nextUrl !== `${window.location.pathname}${window.location.search}`) {
+    window.history.pushState(null, '', nextUrl);
+  }
+  applyUrlToForm();
+  runQuery(readPageFromUrl(), { syncHistory: false });
+});
+
+window.addEventListener('popstate', () => {
+  applyUrlToForm();
+  runQuery(readPageFromUrl(), { syncHistory: false });
 });
 
 els.form.addEventListener('submit', (e) => {
@@ -263,7 +449,7 @@ els.exportBtn.addEventListener('click', () => {
 for (const chip of els.chips) {
   chip.addEventListener('click', () => {
     els.q.value = chip.dataset.example || '';
-    runQuery(1);
+    runQuery(readPageFromUrl(), { replaceHistory: true });
   });
 }
 

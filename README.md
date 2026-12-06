@@ -207,6 +207,8 @@ It covers:
 ```text
 delegated-rir-extended.txt
 delegated-rir-extended.txt.gz
+asn-names.txt
+asn-names.txt.gz
 counts.txt
 changes.txt
 changes.txt.gz
@@ -231,6 +233,8 @@ Every daily release contains:
 | --- | --- |
 | `delegated-rir-extended.txt` | Full merged APNIC, ARIN, LACNIC, AFRINIC, and RIPE NCC snapshot |
 | `delegated-rir-extended.txt.gz` | Deterministic gzip-compressed snapshot |
+| `asn-names.txt` | Normalized AS handle, organization name, and country mapping (`# asn\|handle\|name\|cc`) |
+| `asn-names.txt.gz` | Deterministic gzip-compressed AS names mapping |
 | `counts.txt` | IPv4, IPv6, and ASN record counts |
 | `changes.txt` | Semantic record diff against the preceding published build |
 | `changes.txt.gz` | Compressed diff |
@@ -239,13 +243,14 @@ Every daily release contains:
 
 ## Web UI
 
-A zero-dependency static Web UI in [`site/`](site/) loads `delegated-rir-extended.txt.gz` in a Web Worker (`DecompressionStream('gzip')` + compact typed-array interval indexes) for client-side IPv4, IPv6, ASN, country, status, and `opaque-id` lookups.
+A zero-dependency static Web UI in [`site/`](site/) loads `delegated-rir-extended.txt.gz` and `asn-names.txt.gz` in a Web Worker (`DecompressionStream('gzip')` + compact typed-array interval indexes) for client-side IPv4, IPv6, ASN, AS/organization name, country, status, and `opaque-id` lookups.
 
-- **GitHub Pages**: [`daily-release.yml`](.github/workflows/daily-release.yml) and [`pages.yml`](.github/workflows/pages.yml) assemble `_site/` via [`scripts/build-site.sh`](scripts/build-site.sh) with `delegated-rir-extended.txt.gz` on the same origin.
+- **GitHub Pages**: [`daily-release.yml`](.github/workflows/daily-release.yml) and [`pages.yml`](.github/workflows/pages.yml) assemble `_site/` via [`scripts/build-site.sh`](scripts/build-site.sh) with `delegated-rir-extended.txt.gz` and `asn-names.txt.gz` on the same origin.
 - **Run locally**:
 
 ```sh
 bash scripts/merge-rir.sh dist
+bash scripts/fetch-asn-names.sh dist
 bash scripts/build-site.sh dist/delegated-rir-extended.txt.gz dist/counts.txt local "$(date -u +%Y-%m-%d)" _site
 python3 -m http.server --directory _site 8080
 ```
@@ -258,6 +263,7 @@ Build a fresh merged snapshot:
 
 ```sh
 bash scripts/merge-rir.sh dist
+bash scripts/fetch-asn-names.sh dist
 ```
 
 This produces the base snapshot artifacts under `dist/`.

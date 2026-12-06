@@ -52,7 +52,9 @@ jobs:
           fi
 
       - name: Build merged data
-        run: bash scripts/merge-rir.sh dist
+        run: |
+          bash scripts/merge-rir.sh dist
+          bash scripts/fetch-asn-names.sh dist
 
       - name: Build release diff
         env:
@@ -70,7 +72,16 @@ jobs:
           rm -f dist/SHA256SUMS
           (
             cd dist
-            sha256sum               delegated-rir-extended.txt               delegated-rir-extended.txt.gz               counts.txt               changes.txt               changes.txt.gz               changes-counts.txt               > SHA256SUMS
+            sha256sum \
+              delegated-rir-extended.txt \
+              delegated-rir-extended.txt.gz \
+              asn-names.txt \
+              asn-names.txt.gz \
+              counts.txt \
+              changes.txt \
+              changes.txt.gz \
+              changes-counts.txt \
+              > SHA256SUMS
           )
 
       - name: Publish daily release

@@ -1,96 +1,62 @@
-# rirdb
+# RIRDB
 
-Daily merged Regional Internet Registry (RIR) allocation data with reproducible release artifacts and a semantic diff between consecutive builds.
+**Open Internet Number Resource Database**
 
-The repository combines the extended delegated statistics published by:
+[![Daily RIR release](https://github.com/soft-cloud-dev/rirdb/actions/workflows/daily-release.yml/badge.svg)](https://github.com/soft-cloud-dev/rirdb/actions/workflows/daily-release.yml)
 
-- APNIC
-- ARIN
-- LACNIC
-- AFRINIC
-- RIPE NCC
+Daily IPv4, IPv6 and ASN delegation data from all five Regional Internet Registries (RIRs), merged into one dataset with change history, checksums and source provenance.
 
-A GitHub Actions workflow builds a new snapshot every day and publishes it as a GitHub Release.
+[Quick start](#quick-start) · [Data format](#data-format) · [Releases](#releases) · [Change detection](#change-detection) · [CLI](#command-line) · [Build locally](#build-locally) · [How it works](#how-it-works) · [Roadmap](#roadmap)
 
-## Daily build process
+| You get | Details |
+| --- | --- |
+| **One global dataset** | AFRINIC, APNIC, ARIN, LACNIC and RIPE NCC in delegated-extended format |
+| **AS names** | Normalized handle, name and country code per ASN |
+| **Daily changes** | Raw, semantic and address-space coverage differences |
+| **Verifiable releases** | `manifest.json` provenance and SHA-256 checksums |
+| **Tools** | Go CLI and a browser-based explorer with no dependencies |
 
-The workflow is defined in [`.github/workflows/daily-release.yml`](.github/workflows/daily-release.yml) and runs every day at:
+> [!NOTE]
+> RIRDB describes how number resources are **allocated**. On its own it is not a geolocation database, a routing database or a way to identify users.
 
-```text
-03:17 UTC
+## Quick start
+
+Download the latest dataset and verify it:
+
+```sh
+base=https://github.com/soft-cloud-dev/rirdb/releases/latest/download
+curl -fLO "$base/delegated-rir-extended.txt.gz"
+curl -fLO "$base/asn-names.txt.gz"
+curl -fLO "$base/SHA256SUMS"
+
+sha256sum --ignore-missing -c SHA256SUMS
+# macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
 ```
 
-It can also be started manually with `workflow_dispatch`.
+Query it with standard tools:
 
-Each run performs the following steps.
+```sh
+# First records
+gzip -dc delegated-rir-extended.txt.gz | head
 
-### 1. Determine the release date
+# All IPv4 records, in any status
+gzip -dc delegated-rir-extended.txt.gz | awk -F '|' '$3 == "ipv4"'
 
-The workflow uses the current UTC date and creates a release tag in this form:
+# IPv4 allocated or assigned with country code PL
+gzip -dc delegated-rir-extended.txt.gz |
+  awk -F '|' '$2 == "PL" && $3 == "ipv4" && ($7 == "allocated" || $7 == "assigned")'
 
-```text
-rir-YYYY-MM-DD
+# Name of one ASN
+gzip -dc asn-names.txt.gz | awk -F '|' '$1 == 14618'
 ```
 
-Example:
+## Data format
+
+### Allocation records
 
 ```text
-rir-2026-10-21
+registry|cc|type|start|value|date|status|opaque-id
 ```
-
-### 2. Capture the previous published build
-
-Before generating the new snapshot, the workflow finds the dataset that should be used as the comparison baseline.
-
-For a normal daily run, it selects the most recently published earlier `rir-*` release.
-
-For a rerun on the same UTC day, if that day's release already exists, the workflow downloads the currently published dataset from that same release before rebuilding it. This means a same-day rerun produces a diff against the build it is about to replace.
-
-The previous release asset used as input is:
-
-```text
-delegated-rir-extended.txt.gz
-```
-
-It is decompressed before comparison.
-
-If there is no previous release, the build still succeeds and produces an empty diff marked with:
-
-```text
-previous=none
-```
-
-### 3. Download all five RIR datasets
-
-For each registry, the build tries its primary URL first, followed by copies hosted by other RIRs in the order shown. The full mirror URLs are in [`scripts/merge-rir.sh`](scripts/merge-rir.sh).
-
-| Registry | Primary URL | Mirrors in order |
-| --- | --- | --- |
-| APNIC | `https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-extended-latest` | RIPE NCC, LACNIC |
-| ARIN | `https://ftp.arin.net/pub/stats/arin/delegated-arin-extended-latest` | RIPE NCC, APNIC, LACNIC |
-| LACNIC | `https://ftp.lacnic.net/pub/stats/lacnic/delegated-lacnic-extended-latest` | RIPE NCC, APNIC |
-| AFRINIC | `https://ftp.afrinic.net/pub/stats/afrinic/delegated-afrinic-extended-latest` | RIPE NCC, APNIC, LACNIC |
-| RIPE NCC | `https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest` | LACNIC |
-
-At each URL, curl first uses its default address selection. If the download or validation fails, the build tries the same URL over IPv4 (`curl -4`). If that also fails, it moves to the next mirror. The first file that passes validation supplies that registry's data.
-
-In each connection mode, curl allows 15 seconds to connect and 300 seconds per transfer attempt. It retries transient transfer errors up to twice, with a two-second delay between attempts.
-
-### 4. Validate each RIR input
-
-Each file must contain at least 100 records with seven or more pipe-delimited fields, the expected registry in field 1, and `ipv4`, `ipv6`, or `asn` in field 3. The same check applies to primary downloads and mirror copies. The merge starts only after all five registries pass.
-
-### 5. Merge the delegated records
-
-Only IPv4, IPv6, and ASN records are retained.
-
-The merged file begins with:
-
-```text
-# registry|cc|type|start|value|date|status|opaque-id
-```
-
-Records then retain the delegated-statistics field layout, for example:
 
 ```text
 ripencc|PL|ipv4|91.198.90.0|256|20100115|allocated|...
@@ -98,215 +64,278 @@ apnic|JP|ipv6|2001:200::|32|20020701|allocated|...
 arin|US|asn|14618|1|20051104|allocated|...
 ```
 
-The primary merged artifact is:
+| `type` | `start` | `value` |
+| --- | --- | --- |
+| `ipv4` | First address | **Number of addresses** |
+| `ipv6` | First address | **Prefix length** |
+| `asn` | First ASN | **Number of ASNs** |
+
+### AS names
 
 ```text
-delegated-rir-extended.txt
+asn|handle|name|cc
 ```
 
-A deterministic gzip representation is also produced:
+### Read before interpreting
 
-```text
-delegated-rir-extended.txt.gz
-```
+- **IPv4 `value` is a count, not a prefix length.** A range may not map to a single CIDR block.
+- **The dataset includes more than allocations.** Filter on `status` if you only want `allocated` and `assigned` records.
+- **`cc` is a registry country code.** It does not necessarily show where a resource is used.
+- **Allocated does not mean announced** in BGP, or in use.
+- **`opaque-id` is not a permanent organization ID.** Holder identity is valid only within one snapshot, as `registry:source_snapshot_id:opaque_id`. Never group records with an empty identifier.
+- **A changed record is not proof of a transfer.**
 
-The gzip output is created with metadata disabled so identical input produces identical compressed output.
+## Releases
 
-### 6. Count resources in the snapshot
+A new snapshot is built daily at `03:17 UTC`, and can also be started manually. Tags use the UTC date, for example `rir-2026-12-05`.
 
-The build writes:
+> [!IMPORTANT]
+> A date tag is not immutable. Running the build again on the same day replaces that day's assets, and the diff is then taken against the earlier build of the same day. To pin exact content, record `dataset_id` and `edition_id` from `manifest.json`.
 
-```text
-counts.txt
-```
-
-with totals for each resource type:
-
-```text
-ipv4=<count>
-ipv6=<count>
-asn=<count>
-```
-
-### 7. Generate the consecutive-build diff
-
-[`scripts/diff-rir.sh`](scripts/diff-rir.sh) compares the previous merged snapshot with the current one.
-
-The comparison is set-based rather than line-position-based:
-
-1. comment lines are removed;
-2. records are sorted;
-3. duplicate records are collapsed;
-4. the two normalized sets are compared.
-
-This prevents upstream record ordering from appearing as a data change.
-
-The resulting file is:
-
-```text
-changes.txt
-```
-
-with a header such as:
-
-```text
-# previous=rir-2026-10-20
-# current=rir-2026-10-21
-# format=operation|registry|cc|type|start|value|date|status|opaque-id
-```
-
-Each changed record starts with an operation:
-
-```text
--|ripencc|PL|ipv4|...
-+|ripencc|PL|ipv4|...
-```
-
-where:
-
-- `-` means the complete delegated record existed in the previous build but not in the current build;
-- `+` means the complete delegated record exists in the current build but not in the previous build.
-
-A modification to any field is represented as one removed record and one added record.
-
-A compressed form is also published:
-
-```text
-changes.txt.gz
-```
-
-### 8. Count changes
-
-The build generates:
-
-```text
-changes-counts.txt
-```
-
-with aggregate change counts:
-
-```text
-added=<count>
-removed=<count>
-added_ipv4=<count>
-removed_ipv4=<count>
-added_ipv6=<count>
-removed_ipv6=<count>
-added_asn=<count>
-removed_asn=<count>
-```
-
-These counts are also included in the GitHub Release notes.
-
-### 9. Generate checksums
-
-`SHA256SUMS` is regenerated after all artifacts have been created.
-
-It covers:
-
-```text
-delegated-rir-extended.txt
-delegated-rir-extended.txt.gz
-asn-names.txt
-asn-names.txt.gz
-counts.txt
-changes.txt
-changes.txt.gz
-changes-counts.txt
-```
-
-Consumers can therefore verify the integrity of every published data artifact.
-
-### 10. Publish or update the GitHub Release
-
-If the daily release does not yet exist, the workflow creates it.
-
-If the release already exists, such as during a manual same-day rerun, the release notes are updated and all assets are uploaded with replacement enabled.
-
-Each release therefore represents the latest successful build for that UTC date.
-
-## Release artifacts
-
-Every daily release contains:
-
-| Artifact | Description |
+| Artifact | Contents |
 | --- | --- |
-| `delegated-rir-extended.txt` | Full merged APNIC, ARIN, LACNIC, AFRINIC, and RIPE NCC snapshot |
-| `delegated-rir-extended.txt.gz` | Deterministic gzip-compressed snapshot |
-| `asn-names.txt` | Normalized AS handle, organization name, and country mapping (`# asn\|handle\|name\|cc`) |
-| `asn-names.txt.gz` | Deterministic gzip-compressed AS names mapping |
-| `counts.txt` | IPv4, IPv6, and ASN record counts |
-| `changes.txt` | Semantic record diff against the preceding published build |
-| `changes.txt.gz` | Compressed diff |
-| `changes-counts.txt` | Added and removed record counts by resource type |
-| `SHA256SUMS` | SHA-256 checksums for all published data artifacts |
+| `delegated-rir-extended.txt` `.gz` | Global allocation dataset |
+| `asn-names.txt` `.gz` | ASN and organization names |
+| `counts.txt` | Record counts by resource type |
+| `changes.txt` `.gz` | Full-line differences |
+| `changes-semantic.txt` `.gz` | Categorized resource differences |
+| `changes-counts.txt` | Change, coverage and conflict statistics |
+| `manifest.json` | Provenance and content identity |
+| `SHA256SUMS` | Checksums for the files above |
 
-## Web UI
+Rows marked `.gz` are published both plain and compressed. Compressed files carry no variable gzip timestamp.
 
-A zero-dependency static Web UI in [`site/`](site/) loads `delegated-rir-extended.txt.gz` and `asn-names.txt.gz` in a Web Worker (`DecompressionStream('gzip')` + compact typed-array interval indexes) for client-side IPv4, IPv6, ASN, AS/organization name, country, status, and `opaque-id` lookups.
+[Browse all releases](https://github.com/soft-cloud-dev/rirdb/releases)
 
-- **GitHub Pages**: [`daily-release.yml`](.github/workflows/daily-release.yml) and [`pages.yml`](.github/workflows/pages.yml) assemble `_site/` via [`scripts/build-site.sh`](scripts/build-site.sh) with `delegated-rir-extended.txt.gz` and `asn-names.txt.gz` on the same origin.
-- **Run locally**:
+## Change detection
 
-```sh
-bash scripts/merge-rir.sh dist
-bash scripts/fetch-asn-names.sh dist
-bash scripts/build-site.sh dist/delegated-rir-extended.txt.gz dist/counts.txt local "$(date -u +%Y-%m-%d)" _site
-python3 -m http.server --directory _site 8080
+RIRDB answers three different questions about what changed.
+
+| View | Question | Artifact |
+| --- | --- | --- |
+| **Raw** | Which lines appeared or disappeared? | `changes.txt` |
+| **Semantic** | What kind of change happened to a resource? | `changes-semantic.txt` |
+| **Coverage** | Did the covered address or ASN space change? | `changes-counts.txt` |
+
+**Raw** differences compare sets of full lines, so upstream reordering produces no changes.
+
+**Semantic** differences match records on `registry|type|start|value`:
+
+| Category | Meaning |
+| --- | --- |
+| `ALLOCATION_CHANGE` | A record with this key appeared or disappeared |
+| `METADATA_CHANGE` | The resource stayed, and its metadata changed |
+| `IDENTIFIER_CHANGE` | Only `opaque-id` changed |
+
+**Coverage** uses exact interval differences over `allocated` and `assigned` records. Splitting a `/24` into two `/25` records changes the records but not the space:
+
+```text
+coverage_ipv4_added=0
+coverage_ipv4_removed=0
+ipv4_repartition_only=true
 ```
 
-You can also open any local `.txt.gz` or `.txt` snapshot directly from the file picker in the header.
+## Command line
 
-## Running locally
-
-Build a fresh merged snapshot:
+Requires Go 1.24 or later.
 
 ```sh
+go build -o bin/rirdb ./cmd/rirdb
+```
+
+| Command | Purpose |
+| --- | --- |
+| `rirdb diff` | Raw, semantic and coverage differences |
+| `rirdb manifest build` | Generate a provenance manifest |
+| `rirdb manifest verify` | Check provenance and artifact integrity |
+| `rirdb special` | Inspect special-purpose and multicast addresses |
+
+```sh
+# Compare two snapshots (.txt or .txt.gz)
+./bin/rirdb diff --prev previous.txt.gz --curr current.txt.gz --out-dir dist
+
+# Inspect addresses (JSON output)
+./bin/rirdb special 127.0.0.1 192.0.2.1 ::1
+```
+
+To verify a complete release, download all of its assets first:
+
+```sh
+gh release download rir-2026-12-05 --repo soft-cloud-dev/rirdb --dir release
+./bin/rirdb manifest verify --public --reject-stale release/manifest.json
+```
+
+The module path is `github.com/soft-cloud-dev/rirdb`.
+
+## Build locally
+
+Requires `bash`, `curl`, `awk`, `gzip` and `python3`.
+
+```sh
+git clone https://github.com/soft-cloud-dev/rirdb.git
+cd rirdb
+
+# Fetch and merge. Writes the dataset, counts.txt and asn-names.txt to dist/
 bash scripts/merge-rir.sh dist
 bash scripts/fetch-asn-names.sh dist
 ```
 
-This produces the base snapshot artifacts under `dist/`.
+To record per-source provenance, set `PROVENANCE_TSV` for both scripts. They append to the file, so remove any old copy first:
 
-To compare two locally available merged snapshots:
+```sh
+rm -f provenance/sources.tsv
+export PROVENANCE_TSV=provenance/sources.tsv
+bash scripts/merge-rir.sh dist
+bash scripts/fetch-asn-names.sh dist
+```
+
+Compare two snapshots. This uses `$RIRDB_BIN` if set, otherwise `go run`:
 
 ```sh
 bash scripts/diff-rir.sh previous.txt current.txt dist previous-label current-label
 ```
 
-For example:
+### Web explorer
+
+Search by IP address, ASN or name, and filter by country code, status or snapshot-scoped holder. Processing happens in your browser, and you can import local plain or gzip files.
+
+After building the datasets above:
 
 ```sh
-bash scripts/diff-rir.sh \
-  snapshots/rir-2026-10-20.txt \
-  dist/delegated-rir-extended.txt \
-  dist \
-  rir-2026-10-20 \
-  rir-2026-10-21
+bash scripts/build-site.sh \
+  dist/delegated-rir-extended.txt.gz \
+  dist/counts.txt \
+  local \
+  "$(date -u +%Y-%m-%d)" \
+  _site
+python3 -m http.server --directory _site 8080
 ```
 
-## Diff semantics
+Open <http://localhost:8080>.
 
-The diff describes changes to complete delegated-statistics records, not inferred business events.
+## How it works
 
-For example, if an IPv4 allocation changes status, country code, date, size, or another field, the old full record is emitted with `-` and the new full record with `+`.
+```mermaid
+flowchart TD
+    A[Five RIRs] --> B[Acquire and validate]
+    N[AS name tables] --> B
+    B --> C[Merged snapshot]
+    C --> D[Diff and coverage]
+    C --> E[Provenance manifest]
+    D --> E
+    E --> F{Publication gate}
+    F -->|pass| G[rir-YYYY-MM-DD release]
+    G --> H[Go CLI]
+    G --> I[Web explorer]
+    G -.-> J[Intelligence layer, planned]
+```
 
-The diff therefore answers:
+Allocation releases are independent of the planned intelligence layer: a failure in an intelligence source must not block them.
 
-> Which delegated records disappeared, and which delegated records appeared, between two consecutive published builds?
+### Sources
 
-It does not attempt to infer why a registry changed a record.
+| Registry | Primary | Mirrors, in order |
+| --- | --- | --- |
+| AFRINIC | `ftp.afrinic.net` | RIPE NCC, APNIC, LACNIC |
+| APNIC | `ftp.apnic.net` | RIPE NCC, LACNIC |
+| ARIN | `ftp.arin.net` | RIPE NCC, APNIC, LACNIC |
+| LACNIC | `ftp.lacnic.net` | RIPE NCC, APNIC |
+| RIPE NCC | `ftp.ripe.net` | LACNIC |
 
-## Data interpretation
+AS names come from the first of these that downloads and validates: `ftp.ripe.net`, `thyme.apnic.net`, `bgp.potaroo.net`.
 
-The merged database reflects delegated statistics published by the five RIRs. It should be treated as registry/allocation data rather than as an IP geolocation database.
+Each URL is tried with default connectivity and then IPv4 only, with a 15-second connection timeout, a 300-second transfer limit and up to two retries for transient errors.
 
-In particular, the country-code field is part of the delegated registry data and should not be assumed to represent the current physical location of every address in the corresponding resource.
+### Failure behaviour
 
-## Failure behavior
+The pipeline fails closed. If any of the five registry datasets or the AS names cannot be acquired and validated, or the publication gate fails, no new release is published and earlier releases stay available. See the [workflow runs](https://github.com/soft-cloud-dev/rirdb/actions) for source selection and errors.
 
-To investigate a download, open **Build merged data** in the GitHub Actions run. Each attempt logs the registry, connection mode (`default` or `ipv4`), and URL. `Download failed` includes the curl exit code. `Validation failed` means the file downloaded but failed the record check. `Downloaded and validated` identifies the copy the build used.
+### Provenance
 
-For example, on December 5, 2026 (UTC), the runner timed out connecting to `ftp.afrinic.net` in both modes (curl exit 28). It then validated the AFRINIC file from `ftp.ripe.net` and published the daily snapshot. [Workflow run](https://github.com/soft-cloud-dev/rirdb/actions/runs/47580201386) · [Published release](https://github.com/soft-cloud-dev/rirdb/releases/tag/rir-2026-12-05)
+`manifest.json` follows [`manifest-v1.schema.json`](schemas/manifest-v1.schema.json).
 
-If every source for a registry fails, the script reports `Invalid or unreachable dataset: <rir>` and stops before the merge. A merge or diff failure also stops the workflow before publication. The previous release remains available.
+| Identifier | Identifies |
+| --- | --- |
+| `dataset_id` | The pinned inputs |
+| `edition_id` | The inputs and output artifacts |
+
+Execution timestamps and build IDs do not affect either one.
+
+| Per-source dimension | Values |
+| --- | --- |
+| Acquisition | `PRIMARY`, `MIRROR`, `CACHE` |
+| Freshness | `CURRENT`, `STALE`, `UNKNOWN` |
+| Validation | `VALID`, `INVALID`, `INCOMPLETE` |
+| Publication | `PUBLICATION_ALLOWED`, `PUBLICATION_RESTRICTED`, `PUBLICATION_UNREVIEWED` |
+
+The publication gate rejects invalid manifests, sources not marked `PUBLICATION_ALLOWED`, stale or cached sources, and artifacts whose size or hash does not match.
+
+> [!NOTE]
+> Freshness is evaluated by comparing upstream observation timestamps (`enddate`/`serial` or HTTP `Last-Modified`) against `MAX_SOURCE_AGE_DAYS` (default `3` days for RIR files, `7` days for AS names), and publication authorization is read from [`config/sources-policy.tsv`](config/sources-policy.tsv) (defaulting to `PUBLICATION_UNREVIEWED` for any unreviewed source).
+
+<details>
+<summary><strong>Daily build steps</strong></summary>
+
+1. Build the CLI and set the UTC snapshot date.
+2. Retrieve the previous published snapshot.
+3. Acquire, validate and merge the five RIR datasets.
+4. Acquire and normalize AS names.
+5. Compute differences and coverage changes.
+6. Build and verify the provenance manifest.
+7. Write checksums and publish the GitHub release.
+8. Deploy the web explorer.
+
+Defined in [`daily-release.yml`](.github/workflows/daily-release.yml).
+
+</details>
+
+## Roadmap
+
+> [!NOTE]
+> The intelligence layer is **planned**. No `intel-*` releases are produced by the current workflows.
+
+It will add observed routing and evidence-based infrastructure classification on top of allocation data, published separately as immutable `intel-YYYY-MM-DD-<12-hex>` editions. The aim is to describe network infrastructure, not to identify individual users.
+
+<details>
+<summary><strong>Planned sources and classifications</strong></summary>
+
+| Source | Information |
+| --- | --- |
+| RIRDB | Resource allocations |
+| BGP | Observed prefixes and origin ASNs |
+| PeeringDB | Network operator characteristics |
+| RDAP | Registration metadata |
+| Provider feeds | Cloud, hosting, CDN and relay infrastructure |
+| Reverse DNS | Endpoint and network naming patterns |
+| TokenDB | Hostname segmentation and classification |
+
+| Dimension | Values |
+| --- | --- |
+| Infrastructure | `DATACENTER`, `ACCESS`, `BACKBONE`, `UNKNOWN` |
+| Access type | `RESIDENTIAL`, `MOBILE`, `BUSINESS`, `UNKNOWN` |
+| Operator type | `ISP`, `HOSTING`, `ENTERPRISE`, `EDUCATION`, `GOVERNMENT`, `UNKNOWN` |
+| Endpoint role | `SERVER`, `SUBSCRIBER`, `ROUTER`, `RELAY`, `UNKNOWN` |
+| Attributes | `CLOUD`, `CDN`, `VPN`, `PROXY`, `TOR`, `ANYCAST`, `SHARED`, `POSSIBLE_BYOIP`, `BYOIP` |
+
+Each dimension carries its own evidence and confidence. Derived data must keep its provenance, observation time and uncertainty.
+
+</details>
+
+## Development
+
+```sh
+go test -race ./...
+```
+
+| Document | Covers |
+| --- | --- |
+| [Architecture](docs/ARCHITECTURE.md) | Design principles and decisions |
+| [Data contract](docs/DATA-CONTRACT.md) | File formats and provenance |
+| [Acceptance criteria](docs/ACCEPTANCE.md) | Phase 0 verification matrix |
+| [Manifest schema](schemas/manifest-v1.schema.json) | Machine-readable `manifest-v1` |
+
+## Project and data terms
+
+RIRDB is part of the [Software Cloud](https://softcloud.dev/) open Internet infrastructure research ecosystem.
+
+Upstream datasets remain subject to their own licensing, attribution and redistribution terms.

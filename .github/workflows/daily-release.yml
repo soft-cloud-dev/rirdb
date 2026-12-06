@@ -21,6 +21,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build rirdb CLI
+        run: |
+          mkdir -p bin
+          go build -o bin/rirdb ./cmd/rirdb
+
       - name: Set UTC release date
         id: date
         run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
@@ -53,21 +62,46 @@ jobs:
 
       - name: Build merged data
         run: |
-          bash scripts/merge-rir.sh dist
-          bash scripts/fetch-asn-names.sh dist
+          rm -rf provenance
+          mkdir -p provenance
+          PROVENANCE_TSV="$PWD/provenance/sources.tsv" bash scripts/merge-rir.sh dist
+          PROVENANCE_TSV="$PWD/provenance/sources.tsv" bash scripts/fetch-asn-names.sh dist
 
-      - name: Build release diff
+      - name: Build release diff and provenance manifest
         env:
           CURRENT_TAG: rir-${{ steps.date.outputs.day }}
           PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
           PREVIOUS_FOUND: ${{ steps.previous.outputs.found }}
+          RIRDB_BIN: ${{ github.workspace }}/bin/rirdb
         run: |
           if [ "$PREVIOUS_FOUND" = "true" ]; then
-            bash scripts/diff-rir.sh               previous/delegated-rir-extended.txt               dist/delegated-rir-extended.txt               dist               "$PREVIOUS_TAG"               "$CURRENT_TAG"
+            bash scripts/diff-rir.sh \
+              previous/delegated-rir-extended.txt \
+              dist/delegated-rir-extended.txt \
+              dist \
+              "$PREVIOUS_TAG" \
+              "$CURRENT_TAG"
           else
             cp dist/delegated-rir-extended.txt previous/delegated-rir-extended.txt
-            bash scripts/diff-rir.sh               previous/delegated-rir-extended.txt               dist/delegated-rir-extended.txt               dist               "none"               "$CURRENT_TAG"
+            bash scripts/diff-rir.sh \
+              previous/delegated-rir-extended.txt \
+              dist/delegated-rir-extended.txt \
+              dist \
+              "none" \
+              "$CURRENT_TAG"
           fi
+
+          ./bin/rirdb manifest build \
+            --release-type rir \
+            --snapshot-id "$CURRENT_TAG" \
+            --build-id "gha-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}" \
+            --sources-tsv "$PWD/provenance/sources.tsv" \
+            --artifact-dir dist \
+            --artifacts "delegated-rir-extended.txt,delegated-rir-extended.txt.gz,asn-names.txt,asn-names.txt.gz,counts.txt,changes.txt,changes.txt.gz,changes-semantic.txt,changes-semantic.txt.gz,changes-counts.txt" \
+            --public \
+            --out dist/manifest.json
+
+          ./bin/rirdb manifest verify --public --reject-stale dist/manifest.json
 
           rm -f dist/SHA256SUMS
           (
@@ -80,7 +114,10 @@ jobs:
               counts.txt \
               changes.txt \
               changes.txt.gz \
+              changes-semantic.txt \
+              changes-semantic.txt.gz \
               changes-counts.txt \
+              manifest.json \
               > SHA256SUMS
           )
 

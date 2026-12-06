@@ -1,0 +1,4 @@
+# registry|cc|type|start|value|date|status|opaque-id
+arin|US|ipv4|198.51.100.0|256|20100101|allocated|org-1
+ripencc|DE|ipv6|2001:db8:10::|48|20200101|allocated|ripe-1
+arin|US|asn|64500|4|20180101|allocated|org-1

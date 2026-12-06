@@ -1,0 +1,7 @@
+# registry|cc|type|start|value|date|status|opaque-id
+apnic|AU|ipv4|1.0.0.0|256|20110811|assigned|A91872ED
+apnic|AU|ipv4|1.0.0.0|256|20110811|assigned|A91872ED
+arin|US|ipv4|198.51.100.0|256|20100101|allocated|org-1
+arin|CA|ipv4|198.51.100.0|256|20100101|allocated|org-2
+ripencc|DE|ipv4|193.0.0.0|512|20050101|allocated|ripe-a
+ripencc|DE|ipv4|193.0.1.0|256|20050101|allocated|ripe-b

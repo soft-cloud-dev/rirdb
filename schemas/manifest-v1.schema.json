@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/soft-cloud-dev/rirdb/schemas/manifest-v1.schema.json",
+  "title": "RIRDB Release Provenance Manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "release_type",
+    "snapshot_id",
+    "dataset_id",
+    "edition_id",
+    "has_stale_source",
+    "execution",
+    "sources",
+    "artifacts"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "release_type": {
+      "type": "string",
+      "enum": ["rir", "intel"]
+    },
+    "snapshot_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "dataset_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of canonical pinned input manifest, excluding execution timestamps and mirror URLs (A-01)."
+    },
+    "edition_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of canonical artifact manifest bound to dataset_id (A-01)."
+    },
+    "ruleset_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "base_rir_snapshot": {
+      "type": "string",
+      "minLength": 1
+    },
+    "has_stale_source": {
+      "type": "boolean"
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["build_id", "generated_at"],
+      "properties": {
+        "build_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "kind",
+          "url",
+          "acquisition_mode",
+          "freshness",
+          "validation",
+          "observed_at",
+          "fetched_at",
+          "sha256",
+          "record_count",
+          "publication_status",
+          "attribution_required"
+        ],
+        "properties": {
+          "source_id": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "minLength": 1 },
+          "url": { "type": "string", "minLength": 1 },
+          "acquisition_mode": {
+            "type": "string",
+            "enum": ["PRIMARY", "MIRROR", "CACHE"]
+          },
+          "freshness": {
+            "type": "string",
+            "enum": ["CURRENT", "STALE", "UNKNOWN"]
+          },
+          "validation": {
+            "type": "string",
+            "enum": ["VALID", "INVALID", "INCOMPLETE"]
+          },
+          "observed_at": { "type": "string", "minLength": 1 },
+          "upstream_serial": { "type": "string" },
+          "fetched_at": { "type": "string", "format": "date-time" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "record_count": { "type": "integer", "minimum": 0 },
+          "stale_reason": { "type": "string" },
+          "original_snapshot_id": { "type": "string" },
+          "publication_status": {
+            "type": "string",
+            "enum": [
+              "PUBLICATION_ALLOWED",
+              "PUBLICATION_RESTRICTED",
+              "PUBLICATION_UNREVIEWED"
+            ]
+          },
+          "license_terms": { "type": "string" },
+          "attribution_required": { "type": "boolean" },
+          "attribution_notice": { "type": "string" },
+          "notes": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "anyOf": [
+                { "properties": { "freshness": { "const": "STALE" } } },
+                { "properties": { "acquisition_mode": { "const": "CACHE" } } }
+              ]
+            },
+            "then": {
+              "required": ["stale_reason", "original_snapshot_id"],
+              "properties": {
+                "stale_reason": { "minLength": 1 },
+                "original_snapshot_id": { "minLength": 1 }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": { "attribution_required": { "const": true } }
+            },
+            "then": {
+              "required": ["attribution_notice"],
+              "properties": {
+                "attribution_notice": { "minLength": 1 }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "sha256", "bytes"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "bytes": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "release_type": { "const": "intel" } }
+      },
+      "then": {
+        "required": ["base_rir_snapshot", "ruleset_version"],
+        "properties": {
+          "snapshot_id": {
+            "pattern": "^intel-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{12}$"
+          }
+        }
+      }
+    }
+  ]
+}

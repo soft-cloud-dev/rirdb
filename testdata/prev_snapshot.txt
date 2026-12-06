@@ -1,0 +1,8 @@
+# registry|cc|type|start|value|date|status|opaque-id
+apnic|AU|ipv4|1.0.0.0|256|20110811|assigned|A91872ED
+arin|US|ipv4|198.51.100.0|256|20100101|allocated|org-1
+lacnic||ipv4|192.135.95.0|256||available
+lacnic|BR|ipv6|2001:db8:1::|48|20200101|allocated|71316
+ripencc|DE|ipv4|193.0.0.0|256|20050101|allocated|old-uuid-1
+ripencc|NL|asn|3333|1|19930101|allocated|old-uuid-2
+ripencc||ipv4|5.134.16.0|2048||reserved

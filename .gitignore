@@ -1,4 +1,6 @@
 _site/
+bin/
 dist/
 previous/
+provenance/
 snapshot/

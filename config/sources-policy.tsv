@@ -1,0 +1,9 @@
+# source_id	publication_status	license_terms	attribution_required	attribution_notice
+rir_afrinic	PUBLICATION_ALLOWED	AFRINIC delegated-extended public statistics	false	
+rir_apnic	PUBLICATION_ALLOWED	APNIC delegated-extended public statistics	false	
+rir_arin	PUBLICATION_ALLOWED	ARIN delegated-extended public statistics (Bulk Whois / NRO stats)	false	
+rir_lacnic	PUBLICATION_ALLOWED	LACNIC delegated-extended public statistics	false	
+rir_ripencc	PUBLICATION_ALLOWED	RIPE NCC delegated-extended public statistics	false	
+asn_names_ripe	PUBLICATION_ALLOWED	RIPE NCC public AS names table (ftp.ripe.net/ripe/asnames)	false	
+asn_names_apnic	PUBLICATION_ALLOWED	APNIC public used autnums table (thyme.apnic.net)	false	
+asn_names_potaroo	PUBLICATION_ALLOWED	Potaroo CIDR report public autnums table (bgp.potaroo.net)	false	
